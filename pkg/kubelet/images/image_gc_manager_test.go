@@ -794,6 +794,50 @@ func TestPostGCHooksReceiveAllRemainingImages(t *testing.T) {
 	}
 }
 
+func TestPostGCHooksRunOnAgeGC(t *testing.T) {
+	ctx := ktesting.Init(t)
+	mockStatsProvider := statstest.NewMockProvider(t)
+	policy := ImageGCPolicy{
+		HighThresholdPercent: 90,
+		LowThresholdPercent:  80,
+		MaxAge:               time.Minute,
+	}
+	manager, fakeRuntime := newRealImageGCManager(policy, mockStatsProvider)
+
+	var hookCalls int
+	var remainingImages []string
+	manager.postGCHooks = []PostImageGCHook{
+		func(_ context.Context, remaining []string, _ time.Time) {
+			hookCalls++
+			remainingImages = remaining
+		},
+	}
+
+	// Disk usage (50%) is below HighThresholdPercent, so only age-based GC runs.
+	imageFs := &statsapi.FsStats{
+		AvailableBytes: new(uint64(500)),
+		CapacityBytes:  new(uint64(1000)),
+	}
+	mockStatsProvider.EXPECT().ImageFsStats(mock.Anything).Return(imageFs, imageFs, nil).Maybe()
+
+	fakeRuntime.ImageList = []container.Image{
+		makeImage(0, 100),
+		makeImage(1, 200),
+	}
+	fakeRuntime.AllPodList = []*containertest.FakePod{
+		{Pod: &container.Pod{
+			Containers: []*container.Container{
+				makeContainer(0),
+			},
+		}},
+	}
+
+	require.NoError(t, manager.GarbageCollect(ctx, time.Now().Add(-2*policy.MaxAge)))
+	assert.Equal(t, 1, hookCalls)
+	assert.ElementsMatch(t, []string{imageID(0)}, remainingImages)
+	assert.ElementsMatch(t, imageIDsOf(fakeRuntime.ImageList), remainingImages)
+}
+
 func TestGarbageCollectImageNotOldEnough(t *testing.T) {
 	ctx := ktesting.Init(t)
 	policy := ImageGCPolicy{

@@ -359,10 +359,12 @@ func (im *realImageGCManager) GarbageCollect(ctx context.Context, beganGC time.T
 		return err
 	}
 
-	images, err = im.freeOldImages(ctx, images, freeTime, beganGC)
+	remaining, err := im.freeOldImages(ctx, images, freeTime, beganGC)
 	if err != nil {
 		return err
 	}
+	ageFreed := len(remaining) < len(images)
+	images = remaining
 
 	// Get disk usage on disk holding images.
 	fsStats, _, err := im.statsProvider.ImageFsStats(ctx)
@@ -414,6 +416,8 @@ func (im *realImageGCManager) GarbageCollect(ctx context.Context, beganGC time.T
 			im.recorder.Eventf(im.nodeRef, v1.EventTypeWarning, events.FreeDiskSpaceFailed, "%s", message)
 			return fmt.Errorf("%s", message)
 		}
+	} else if ageFreed {
+		im.runPostGCHooks(ctx, im.remainingImages(), freeTime)
 	}
 
 	return nil
